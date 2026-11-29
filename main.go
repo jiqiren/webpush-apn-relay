@@ -371,20 +371,58 @@ func handleApnNotification(writer http.ResponseWriter, request *http.Request) {
 	}
 
 	encodedString := encode85(buffer.Bytes())
-	payload := payload.NewPayload().Alert("🎺").MutableContent().ContentAvailable().Custom("p", encodedString)
+	pushPayload := payload.NewPayload().Alert("🎺").MutableContent().ContentAvailable().Custom("p", encodedString)
 
 	extra := request.PathValue("extra")
 	if extra != "" {
-		payload.Custom("x", extra)
+		pushPayload.Custom("x", extra)
 	}
 
-	notification.Payload = payload
+	// The payload the device actually receives is logged here because the one open
+	// question cannot be answered from the device any more. `mutable-content: 1`
+	// routes a delivery to the notification service extension, and it has been set on
+	// all 22 deliveries the user was told had "arrived" - while the extension's own
+	// log stayed absent from the app group on both build 19 and build 20. Either iOS
+	// never started the extension, or it started and could not write the shared file,
+	// and the shipped payload is what distinguishes them: a delivery without
+	// mutable-content is by definition one the extension never sees. Logged on the
+	// success path, which is the line definitely reached for the user's own token.
+	//
+	// What is logged is the wire payload minus the ciphertext. The `p` field is the
+	// web-push body and the log shipper is outside this trust boundary, so the secret
+	// is dropped and its length kept in its place - still enough to catch the other
+	// ways a delivery reaches a device and renders nothing (an empty body, a
+	// double-encoded one).
+	//
+	// apns2's Payload keeps its map unexported and exposes no reader, so this walks
+	// the one public surface it has: marshal the real payload, re-parse it, blank
+	// the secret. Marshal-then-reparse rather than reconstruct, so the log cannot
+	// drift from the bytes on the wire.
+	if payloadJSON, err := json.Marshal(pushPayload); err == nil {
+		var wire map[string]interface{}
+		if err := json.Unmarshal(payloadJSON, &wire); err == nil {
+			if secret, ok := wire["p"]; ok {
+				wire["p_len"] = len(fmt.Sprintf("%v", secret))
+				delete(wire, "p")
+			}
+			if redacted, err := json.Marshal(wire); err == nil {
+				requestLog.WithFields(log.Fields{
+					"device-token": notification.DeviceToken,
+					"topic":        topic,
+					"environment":  environmentName(isProduction),
+					"payload":      string(redacted),
+				}).Info("Push payload for device")
+			}
+		}
+	}
+
+	notification.Payload = pushPayload
 	notification.Topic = topic
 
 	switch request.Header.Get("Content-Encoding") {
 	case "aesgcm":
 		if publicKey, err := encodedValue(request.Header, "Crypto-Key", "dh"); err == nil {
-			payload.Custom("k", publicKey)
+			pushPayload.Custom("k", publicKey)
 		} else {
 			recordRelayRequest("error_crypto_key")
 			requestLog.Error(fmt.Sprintf("Error retrieving public key: %s", err))
@@ -397,7 +435,7 @@ func handleApnNotification(writer http.ResponseWriter, request *http.Request) {
 		}
 
 		if salt, err := encodedValue(request.Header, "Encryption", "salt"); err == nil {
-			payload.Custom("s", salt)
+			pushPayload.Custom("s", salt)
 		} else {
 			recordRelayRequest("error_salt")
 			requestLog.Error(fmt.Sprintf("Error retrieving salt: %s", err))
