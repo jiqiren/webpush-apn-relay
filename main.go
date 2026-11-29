@@ -371,7 +371,34 @@ func handleApnNotification(writer http.ResponseWriter, request *http.Request) {
 	}
 
 	encodedString := encode85(buffer.Bytes())
-	pushPayload := payload.NewPayload().Alert("🎺").MutableContent().ContentAvailable().Custom("p", encodedString)
+	pushPayload := payload.NewPayload().MutableContent().Custom("p", encodedString)
+
+	// THE BARE-STRING ALERT WAS THE BUG, AND IT WAS INVISIBLE FROM EVERY SIDE.
+	//
+	// `Alert("🎺")` builds `aps.alert` as a STRING, not an alert dictionary. A
+	// notification whose alert is a string is a "simple" alert, and the notification
+	// service extension is only consulted when the payload carries an alert DICTIONARY -
+	// mutable-content is a key OF THAT DICTIONARY. Set at the top level of `aps` next to
+	// a string alert, it is simply ignored, iOS has no reason to invoke the extension,
+	// and the delivery still succeeds: APNs answers 200, the badge increments, and the
+	// user sees nothing at all. That is the entire measured history of this app -
+	// 22 accepted deliveries, a well-formed payload, and an extension log with zero
+	// didReceive lines in it across four builds.
+	//
+	// Using Title/Body (which is what emits the dictionary) is also what the upstream
+	// project does. Body is the bell because the real text is encrypted in `p` and only
+	// the extension can read it; the placeholder is what the user sees if the extension
+	// fails, so it must be non-empty.
+	//
+	// ContentAvailable is DROPPED as well, and that is a deliberate change rather than a
+	// tidy-up. `content-available: 1` alongside an alert marks the delivery a
+	// background-update notification, which iOS coalesces and defers aggressively; the
+	// app has no background fetch handler that uses it (push handling is done by the
+	// extension and by the notification-tap path), so it bought nothing and cost prompt
+	// delivery. If a later design wants silent pushes, they should arrive with no alert
+	// at all rather than mixed into the visible ones.
+	pushPayload.AlertTitle("🎺")
+	pushPayload.AlertBody("Seloi")
 
 	extra := request.PathValue("extra")
 	if extra != "" {
