@@ -72,6 +72,14 @@ func processApnNotificationMessage(msg *Message, httpClient *http.Client, worker
 			"apns-id":      res.ApnsID,
 			"reason":       res.Reason,
 			"unsubscribed": unsubscribed,
+			// Carried on the rejection line too, which upstream did not do. Without these two
+			// fields the log says only "a push failed", and it takes a careful reader noticing
+			// that the paired success line names a DIFFERENT device-token to work out that one
+			// Mastodon event produced two deliveries to two tokens. That inference cost five
+			// days here and was drawn wrong twice, so it is now explicit on the line that
+			// matters most.
+			"device-token": msg.notification.DeviceToken,
+			"environment":  environment,
 		}).Error(fmt.Sprintf("Failed to send notification (%v)", res.StatusCode))
 
 		return
@@ -87,6 +95,7 @@ func processApnNotificationMessage(msg *Message, httpClient *http.Client, worker
 		"expiration":   msg.notification.Expiration,
 		"priority":     msg.notification.Priority,
 		"collapse-id":  msg.notification.CollapseID,
+		"environment":  environment,
 	}).Info(fmt.Sprintf("Sent notification (%v)", res.StatusCode))
 }
 
