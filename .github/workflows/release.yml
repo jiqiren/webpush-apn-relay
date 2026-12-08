@@ -31,6 +31,15 @@ jobs:
         uses: docker/metadata-action@98669ae865ea3cffbcbaa878cf57c20bbf1c6c38
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # Explicit tags replace metadata-action's defaults, so type=ref,event=tag
+          # has to stay listed to keep the raw vX.Y.Z tag. The semver entries add
+          # the bare version and a floating major.minor tag; latest is still
+          # generated automatically. {{major}} is deliberately omitted: this is a
+          # 0.x project, so a floating 0 tag would advertise an unstable API.
+          tags: |
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@ad44023a93711e3deb337508980b4b5e9bcdc5dc
